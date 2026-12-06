@@ -55,8 +55,31 @@ function offersFrom(list) {
   return [...out.values()].map(({ q, ...o }) => o);
 }
 
+// JustWatch e Apple rifiutano per un po' chi chiede troppo in fretta: riprovo una volta con calma
+async function fetchRetry(url, opts) {
+  for (let i = 0; ; i++) {
+    const r = await fetch(url, opts);
+    if ((r.status === 429 || r.status >= 500) && i < 2) { await sleep(700 * (i + 1)); continue; }
+    return r;
+  }
+}
+
+// ricerche recenti tenute in memoria: la stessa ricerca non torna a disturbare JustWatch
+const cache = new Map();
+const TTL = 30 * 60 * 1000;
+function cached(key) {
+  const c = cache.get(key);
+  if (c && Date.now() - c.t < TTL) return c.v;
+  cache.delete(key);
+  return null;
+}
+function remember(key, v) {
+  cache.set(key, { t: Date.now(), v });
+  if (cache.size > 300) cache.delete(cache.keys().next().value);
+}
+
 async function justwatch(q) {
-  const r = await fetch(JW, {
+  const r = await fetchRetry(JW, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0 (FamComperotto)', Accept: 'application/json' },
     body: JSON.stringify({
@@ -83,7 +106,7 @@ async function justwatch(q) {
 async function itunes(q, kind) {
   const tv = kind === 'tv';
   const url = `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&country=IT&lang=it_it&limit=8&media=${tv ? 'tvShow' : 'movie'}&entity=${tv ? 'tvSeason' : 'movie'}`;
-  const r = await fetch(url, { headers: { Accept: 'application/json' } });
+  const r = await fetchRetry(url, { headers: { Accept: 'application/json' } });
   if (!r.ok) throw new Error(`iTunes ${r.status}`);
   const j = await r.json();
   return (j.results || []).map((x) => ({
@@ -104,16 +127,22 @@ export default async function handler(req, res) {
   if (!q) return send(res, 400, { error: 'Manca il titolo' });
   const kind = p.get('tipo') === 'tv' ? 'tv' : null;
 
+  const key = `${kind || ''}|${q.toLowerCase().replace(/[’‘`]/g, "'")}`;
+  const hit = cached(key);
+  if (hit) return send(res, 200, hit);
+
+  const query = q.replace(/[’‘`]/g, "'");
   let results = [];
   let source = 'justwatch';
-  try { results = await justwatch(q); } catch (e) { console.error(e.message); }
+  let failed = 0;
+  try { results = await justwatch(query); } catch (e) { failed++; console.error(e.message); }
   if (!results.length) {
     source = 'itunes';
-    try { results = await itunes(q, kind); } catch (e) { console.error(e.message); }
+    try { results = await itunes(query, kind); } catch (e) { failed++; console.error(e.message); }
   } else if (results.some((x) => !x.poster)) {
     // copertine mancanti: provo con Apple
     try {
-      const alt = await itunes(q, kind);
+      const alt = await itunes(query, kind);
       results.forEach((x) => {
         if (x.poster) return;
         const m = alt.find((a) => a.title.toLowerCase() === x.title.toLowerCase() && (!x.year || !a.year || Math.abs(a.year - x.year) <= 1));
@@ -121,5 +150,9 @@ export default async function handler(req, res) {
       });
     } catch {}
   }
-  send(res, 200, { source, results });
+  // una fonte non ha risposto e non ho trovato nulla: non è "nessun risultato", è "riprova tra poco"
+  if (!results.length && failed) return send(res, 503, { error: 'La ricerca non risponde, riprova tra poco' });
+  const out = { source, results };
+  if (results.length) remember(key, out);
+  send(res, 200, out);
 }

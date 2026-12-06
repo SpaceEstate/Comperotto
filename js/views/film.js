@@ -105,7 +105,7 @@ export function render() {
 
     ${results ? html`<div class="card film-results fade-in">
       <div class="card-head"><h3 class="card-title">Risultati</h3><button class="icon-btn ghost" data-action="film-results-close" aria-label="Chiudi risultati">${icon('x', 'sm')}</button></div>
-      ${results === 'loading' ? html`<p class="muted small">Cerco…</p>` : results.length ? html`<div class="list" style="box-shadow:none">${results.map((r, i) => html`
+      ${results === 'loading' ? html`<p class="muted small">Cerco…</p>` : results === 'error' ? html`<p class="muted small">La ricerca non risponde, riprova tra poco. <button class="card-link" data-action="film-retry">Riprova</button> · <button class="card-link" data-action="film-manual">Aggiungilo lo stesso</button></p>` : results.length ? html`<div class="list" style="box-shadow:none">${results.map((r, i) => html`
         <button class="row ${inList(r) ? 'in-list' : ''}" data-action="film-pick" data-i="${i}">
           <span class="mini-poster">${safePoster(r.poster) ? html`<img src="${safePoster(r.poster)}" alt="">` : icon(r.kind === 'tv' ? 'tv' : 'film')}</span>
           <span class="row-main"><span class="row-title">${r.title}</span><span class="row-sub">${r.kind === 'tv' ? 'Serie' : 'Film'}${r.year ? ` · ${r.year}` : ''}</span>
@@ -131,6 +131,8 @@ export function render() {
 // ---------------------------------------------------------------------------
 const tried = new Set();
 let busy = false;
+let searching = 0; // mentre cerchi tu, gli aggiornamenti in sottofondo aspettano
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function lookup(q, kind) {
   const r = await store.call(`film?q=${encodeURIComponent(q)}${kind === 'tv' ? '&tipo=tv' : ''}`);
@@ -163,7 +165,7 @@ async function refresh(f) {
 }
 
 export async function after() {
-  if (!isSynced() || busy) return;
+  if (!isSynced() || busy || searching) return;
   const now = Date.now();
   const todo = state.data.film.filter((f) => !tried.has(f.id) && (
     (!safePoster(f.poster) && !(f.lookupMiss && now - f.lookupMiss < 7 * DAY)) ||
@@ -173,8 +175,10 @@ export async function after() {
   busy = true;
   try {
     for (const f of todo) {
+      if (searching) break;
       tried.add(f.id);
       try { await refresh(f); } catch { break; }
+      await pause(2500); // con calma, per non farci bloccare la ricerca
     }
   } finally { busy = false; }
 }
@@ -270,16 +274,26 @@ function editSheet(f = null, preset = {}) {
   });
 }
 
+async function search(q) {
+  setUi('film.results', 'loading');
+  searching++;
+  try {
+    const res = await lookup(q);
+    if (ui('film.q', '') === q) setUi('film.results', res.slice(0, 8));
+  } catch (e) {
+    if (ui('film.q', '') === q) setUi('film.results', 'error');
+  } finally { searching--; }
+}
+
 export const actions = {
   'film-search': async ({ form }) => {
     const q = form.q.value.trim();
     if (!q) return;
     if (!isSynced()) { form.q.value = ''; editSheet(null, { title: cap(q) }); return; }
     state.ui['film.q'] = q;
-    setUi('film.results', 'loading');
-    try { setUi('film.results', (await lookup(q)).slice(0, 8)); }
-    catch { setUi('film.results', null); editSheet(null, { title: cap(q) }); }
+    await search(q);
   },
+  'film-retry': () => { const q = ui('film.q', ''); if (q) search(q); },
   'film-results-close': () => { state.ui['film.q'] = ''; setUi('film.results', null); },
   // i risultati restano aperti finché non si chiudono con la X: se si apre il film sbagliato basta tornare indietro
   'film-manual': () => editSheet(null, { title: cap(ui('film.q', '')) }),

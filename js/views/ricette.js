@@ -328,7 +328,63 @@ function aggiornaEsempi() {
   });
   saveSettings({ ricetteCats: 2 });
 }
-export function after() { aggiornaEsempi(); }
+
+// Una volta sola: ricette aggiunte per tutta la casa (con la foto in assets/ricette/), se non ci sono già.
+const NUOVE = [
+  {
+    title: 'Biscotti con la sparabiscotti', themes: ['dolci', 'natale', 'sempre'], time: 45, foto: 'assets/ricette/biscotti-sparabiscotti.jpg',
+    ingredients: ['500 g farina 00', '200 g zucchero', '250 g burro o margarina', '1 pizzico di sale', '75 ml latte', '4 tuorli d’uovo'],
+    steps: [
+      'Mescola il burro fuso con lo zucchero e un pizzico di sale.',
+      'Versa i tuorli nel mezzo e amalgama con una forchetta.',
+      'Aggiungi la farina e il latte e lavora l’impasto con le mani fino a renderlo omogeneo e morbido.',
+      'Prepara la sparabiscotti: solleva il pistone, ruota il pomello di 180° e tiralo in alto fino a fine corsa.',
+      'Svita l’anello di chiusura, metti l’impasto nel cilindro, inserisci la trafila con la parte in rilievo verso il basso e avvita a fondo la ghiera.',
+      'Scegli la grandezza con il regolatore (pos. 1 biscotti piccoli, pos. 2 grandi) e gira il pomello con la zigrinatura dell’asta verso la leva.',
+      'Abbassa la leva alcune volte finché l’impasto esce dai fori, poi togli quello uscito.',
+      'Appoggia la macchina sulla teglia e premi la leva verso il basso; solleva, sposta e ripeti fino a finire l’impasto.',
+      'Cuoci in forno statico preriscaldato a 180 °C per circa 10–12 minuti, finché i bordi sono appena dorati.',
+    ],
+    note: 'Impasto a temperatura ambiente e teglia pulita: niente carta da forno e niente burro sulla teglia, i biscotti devono attaccarsi alla superficie. La sparabiscotti si lava a mano (non in lavastoviglie). Il libretto non dice la cottura: 180 °C per 10–12 minuti è indicativo, controllali.',
+  },
+  {
+    title: 'Crumbl Cookies al cioccolato', themes: ['dolci', 'sempre'], time: 65, servings: 22, foto: 'assets/ricette/crumbl-cookies.jpg',
+    ingredients: ['360 g farina 00', '225 g burro morbido', '120 g zucchero di canna', '90 g zucchero semolato', '75 g uovo intero (circa 1 uovo e mezzo)',
+      '30-35 g tuorlo (circa 1 tuorlo e mezzo)', '15 g amido di mais', '6 g bicarbonato', '4,5 g sale', '1 cucchiaio e mezzo estratto di vaniglia',
+      '270 g gocce di cioccolato fondente', '75 g cioccolato al latte con nocciole'],
+    steps: [
+      'Lavora il burro morbido con lo zucchero di canna e lo zucchero semolato fino a ottenere una crema.',
+      'Aggiungi l’uovo, i tuorli e l’estratto di vaniglia, mescolando bene.',
+      'Incorpora la farina, l’amido di mais, il bicarbonato e il sale.',
+      'Aggiungi le gocce di cioccolato fondente e il cioccolato al latte con nocciole tagliato a pezzetti.',
+      'Forma delle palline da circa 65-70 g e disponile ben distanziate su una teglia con carta forno.',
+      'Lascia riposare in frigorifero almeno 30 minuti.',
+      'Cuoci in forno statico preriscaldato a 175 °C per 12-14 minuti: i bordi dorati, il centro ancora morbido.',
+      'Lascia riposare i biscotti sulla teglia circa 10 minuti prima di spostarli.',
+    ],
+    note: 'Circa 22-23 biscotti. Preparazione 20 minuti + 30 di riposo, cottura 12-14 minuti. Difficoltà: facile.',
+  },
+];
+const comeDataUrl = async (src) => {
+  const b = await (await fetch(src, { cache: 'no-store' })).blob();
+  return new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = no; fr.readAsDataURL(b); });
+};
+let aggiungendo = false;
+async function aggiungiNuove() {
+  if (aggiungendo || (Number(settings().ricetteNuove) || 0) >= 1 || !state.loaded.has('ricette') || !state.loaded.has('settings')) return;
+  if (store.mode === 'sync' && !(store.synced && store.synced.has('ricette') && store.synced.has('settings'))) return;
+  aggiungendo = true;
+  try {
+    const foto = await Promise.all(NUOVE.map((r) => comeDataUrl(r.foto).catch(() => '')));
+    if (foto.some((f) => !safeImg(f)) || (Number(settings().ricetteNuove) || 0) >= 1) return; // senza rete riprovo dopo
+    const ci = new Set(state.data.ricette.map((r) => (r.title || '').trim().toLowerCase()));
+    NUOVE.forEach(({ foto: _, ...r }, i) => {
+      if (!ci.has(r.title.toLowerCase())) store.add('ricette', { ...r, photo: safeImg(foto[i]) });
+    });
+    saveSettings({ ricetteNuove: 1 });
+  } finally { aggiungendo = false; }
+}
+export function after() { aggiornaEsempi(); aggiungiNuove(); }
 
 // le ricette già proposte dal dado (finché l'app resta aperta)
 const uscite = new Set();

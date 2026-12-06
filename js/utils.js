@@ -63,6 +63,26 @@ export const parseIso = (s) => { const [y, m, d] = String(s).split('-').map(Numb
 export const addDays = (s, n) => { const d = parseIso(s); d.setDate(d.getDate() + n); return iso(d); };
 export const daysBetween = (a, b) => Math.round((parseIso(b) - parseIso(a)) / 86400000);
 
+// ---------- a caso ----------
+/** Un numero "a caso" ma sempre uguale per lo stesso testo. */
+function hash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  return h >>> 0;
+}
+/** Un elemento della lista a caso, uguale per tutto il giorno; con il dado (giro 1, 2, …) i successivi,
+ *  tutti diversi finché non sono usciti tutti. Ognuno ha la stessa probabilità.
+ *  Restituisce anche l'ordine, per chi vuole "quello e poi gli altri". */
+export function aCasoDelGiorno(list, idOf, giro = 0, chiave = '') {
+  if (!list.length) return { scelto: null, ordine: [] };
+  const day = todayIso();
+  const ordine = list.map((x, i) => [hash(`${chiave}|${day}|${idOf(x)}`), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((p) => p[2]);
+  const n = ordine.length;
+  const i = ((Math.floor(Number(giro) || 0) % n) + n) % n;
+  return { scelto: ordine[i], ordine: [...ordine.slice(i), ...ordine.slice(0, i)] };
+}
+
 export const WEEKDAYS = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
 export const WEEKDAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab'];
 export const MONTHS = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
@@ -141,7 +161,57 @@ export function resizeImage(file, max = 720, quality = 0.78) {
   });
 }
 
-export const safeImg = (s) => (typeof s === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(s) ? s : '');
+const scaldate = new Set();
+/**
+ * Scarica in anticipo delle immagini (poche alla volta, senza toccare la pagina): quando la pagina le mostra
+ * arrivano dalla memoria del browser. "ogni" è chiamata per ognuna appena è pronta (anche se non è arrivata).
+ */
+export function scaldaImmagini(urls, { insieme = 4, ogni = null, referrer = true } = {}) {
+  const lista = [...new Set(urls)].filter((u) => typeof u === 'string' && /^https:\/\//.test(u) && !scaldate.has(u));
+  lista.forEach((u) => scaldate.add(u));
+  return new Promise((fine) => {
+    let i = 0, attive = 0;
+    const prossima = () => {
+      if (i >= lista.length) { if (!attive) fine(lista.length); return; }
+      const u = lista[i++];
+      attive++;
+      const im = new Image();
+      im.decoding = 'async';
+      if (!referrer) im.referrerPolicy = 'no-referrer'; // come nella pagina (es. le foto di Amazon)
+      const fatto = () => { attive--; if (ogni) ogni(u); prossima(); };
+      im.onload = fatto;
+      im.onerror = fatto;
+      im.src = u;
+    };
+    if (!lista.length) fine(0);
+    else for (let k = 0; k < insieme; k++) prossima();
+  });
+}
+
+/** Prepara (decodifica) delle foto salvate nei dati (data:image…), una alla volta: aprendo la pagina sono pronte. */
+export async function preparaFoto(urls) {
+  for (const u of [...new Set(urls)].filter((x) => typeof x === 'string' && x.startsWith('data:image/'))) {
+    if (document.hidden) return;
+    const im = new Image();
+    im.decoding = 'async';
+    im.src = u;
+    try { await (im.decode ? im.decode() : new Promise((ok, ko) => { im.onload = ok; im.onerror = ko; })); } catch { /* foto rovinata: pazienza */ }
+  }
+}
+
+// Solo foto vere in base64 (finiscono anche dentro style="background-image:url(…)"). Il controllo scorre
+// tutta la stringa: lo ricordo, così ridisegnare la pagina non lo ripete per ogni foto.
+const fotoOk = new Map();
+export const safeImg = (s) => {
+  if (typeof s !== 'string' || !s.startsWith('data:image/')) return '';
+  let ok = fotoOk.get(s);
+  if (ok === undefined) {
+    ok = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(s);
+    if (fotoOk.size > 400) fotoOk.clear();
+    fotoOk.set(s, ok);
+  }
+  return ok ? s : '';
+};
 
 export const money = (n) => (Number(n) || 0).toLocaleString('it-IT', { style: 'currency', currency: 'EUR', maximumFractionDigits: (Number(n) % 1) ? 2 : 0 });
 
